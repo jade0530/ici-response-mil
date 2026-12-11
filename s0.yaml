@@ -1,0 +1,17 @@
+n_hvg: 3000
+cells_per_bag: 128
+eval_cells_per_bag: 128
+patients_per_batch: 8
+hidden_dim: 256
+embedding_dim: 64
+dropout: 0.1
+lr: 0.0001
+weight_decay: 0.0001
+epochs: 80
+eval_bags: 10
+seeds: [1, 42, 43]
+split_seed: 8173
+validation_fraction: 0.2
+sampling: uniform
+eval_seed: 8173
+subgroup_min_per_class: 5

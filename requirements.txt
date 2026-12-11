@@ -1,0 +1,7 @@
+anndata>=0.12
+numpy>=1.26
+pandas>=2
+PyYAML>=6
+scikit-learn>=1.4
+scipy>=1.11
+torch>=2.4
