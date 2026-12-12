@@ -16,7 +16,7 @@ The command writes the domain audit and eligible schedules under
 `transfer_results/benchmark/plan` before asking for interactive approval.
 After you review the audit and smoke tests, answer `yes` to run. It completes
 all eligible T1 and T2 fits first, then runs feasible T3 episodes against the
-matching T2 best checkpoints. The final tables and plots are under
+matching T2 best checkpoints. The final numerical tables are under
 `transfer_results/benchmark/summary`. Omit `matched` to run only the
 unrestricted endpoint setting, or use `--device cpu` for CPU execution.
 Model and adaptation grids come from `s0.yaml` and `transfer.yaml` by default.
@@ -78,6 +78,44 @@ A nonzero shot command runs T3-1 through T3-4 and obtains the paired T3-0 predic
 - Source runs write `source_validation_metrics.json`, `target_metrics.json`, split and feature manifests, the training history and two checkpoints, embeddings, patient predictions, and subgroup reports. Target metrics report the source-minus-target gap and target AUPRC minus responder prevalence.
 - B0 uses source training prevalence. B1 separates clinical and technical features, learns categories on source training, and logs unseen categories encoded as all-zero. B2 uses the exact cell-weighted patient mean across eligible samples and the same source panel. Optional representation probes fit on source training embeddings and report source validation and target results on categories known during probe training, alongside dropped counts.
 - T3 runs write `query_metrics.json`, the support/query manifest, adaptation history, embeddings, and paired predictions. Comparisons use identical query patients. Confidence intervals resample patients within response classes from one prediction row per patient. They are conditional on the observed prevalence and omitted for small groups. Neither seeds nor bags are used as extra patients.
-- The summarizer writes long-form per-run outputs, paired T1-A/B differences, domain-level macro means/worst values/SDs after averaging seeds within each domain, T3 variability across support and model seeds, and editable SVG charts. The `transfer_patient_predictions.tsv` file retains fold, strategy and seed keys for repeated predictions on a patient.
+- The summarizer writes long-form per-run outputs, paired T1-A/B differences, domain-level macro means/worst values/SDs after averaging seeds within each domain, T3 variability across support and model seeds. The `transfer_patient_predictions.tsv` file retains fold, strategy and seed keys for repeated predictions on a patient.
 - S0 is the registered architecture. A future model factory can supply a `(cells, mask) -> (logits, embeddings)` module for source training and scoring. T3 additionally uses `encoder`, `classifier`, and `transfer_tail()` to select trainable parameters. The feature and split manifests are architecture independent.
 - Result directories reject overwrites. Source, adaptation and reporting commands can be scheduled after review using the rows in the two plan manifests. Start with T1/T2 and reuse the T2 checkpoints for T3.
+
+## Recover cached results without executing models
+
+Training and evaluation persist their own results. The built-in summary
+and one-command benchmark produce numerical tables without importing a
+plotting backend. To recover or update a snapshot of finished cache files,
+including in a partly completed plan:
+
+```sh
+python scripts/summarize_transfer.py \
+  --results-dir /path/to/transfer_results/benchmark \
+  --t0-dir /path/to/runs/seed_1 \
+  --output-dir /path/to/new_summary
+```
+
+Repeat `--results-dir` for another result or plan directory and `--t0-dir`
+for a standalone S0 history or run. Omit `--t0-dir` if there are none. For
+verified scheduler information, optionally supply `--scheduler-status`
+with a TSV containing `run_dir` and `state` (`running` or `failed`). A
+metadata plan alone records eligible and excluded settings. A history-only
+cache supplies development validation values by epoch with unknown provenance
+explicitly marked. Run again with a new summary destination while jobs finish.
+
+Install only the plotting dependency into the numerical environment, then
+generate figures from the recovered tables as a separate stage:
+
+```sh
+python -m pip install -r requirements-plotting.txt
+python scripts/plot_transfer.py \
+  --summary-dir /path/to/new_summary --output-dir /path/to/new_summary/figures
+```
+
+This uses Matplotlib's `Agg` backend and needs no Seaborn. The output
+inventory records figures omitted for lack of evidence. Diagnostic probability
+panels use one representative run per study, family and setting by default.
+Use `--experiment-id` for another cached run. Metrics, predictions, and
+checkpoints are read in place. The recovery pathway never loads a model or
+regenerates patient predictions.

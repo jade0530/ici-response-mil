@@ -146,7 +146,7 @@ def run():
         assert len(table(report / "transfer_summary.tsv")) == 3
         assert len(table(report / "few_shot_summary.tsv")) == 5
         assert len(table(report / "t1_paired_differences.tsv")) == 1
-        assert len(list(report.glob("*.svg"))) == 5
+        assert not list(report.glob("*.svg"))
     print("PASS: source-only feature fitting, disjoint folds, linked patients, closed-set probes, "
           "diagnostic baselines, nested support, frozen parameters, paired query evaluation and reports.")
 

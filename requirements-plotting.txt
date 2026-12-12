@@ -1,0 +1,2 @@
+# Install alongside the existing numerical environment to render reports.
+matplotlib>=3.8

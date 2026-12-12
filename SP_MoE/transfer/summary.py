@@ -4,55 +4,6 @@ import pandas as pd
 from .pipeline import read_json, table
 
 
-def charts(source, adaptation, output):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    def save(fig, stem):
-        fig.tight_layout()
-        fig.savefig(output / f"{stem}.svg")
-        plt.close(fig)
-
-    for family, xlabel in (("T1", "Target cohort"), ("T2", "Target cancer")):
-        subset = source[source.setting.str.startswith(family)]
-        if subset.empty:
-            continue
-        fig, ax = plt.subplots(figsize=(max(5, 0.55 * subset.target.nunique()), 3.5))
-        for (setting, endpoint), group in subset.groupby(["setting", "endpoint_setting"]):
-            means = group.groupby("target").auprc.mean()
-            ax.plot(means.index, means, "o", label=f"{setting} / {endpoint}")
-        ax.set(xlabel=xlabel, ylabel="Target AUPRC", ylim=(0, 1.05))
-        ax.tick_params(axis="x", labelrotation=45)
-        ax.legend(fontsize="small")
-        save(fig, f"{family.lower()}_performance")
-
-    if not source.empty:
-        for x, label, stem in (("source_auprc", "Source validation AUPRC", "source_vs_target"),
-                               ("prevalence", "Target responder prevalence", "target_vs_prevalence")):
-            fig, ax = plt.subplots(figsize=(4.5, 4))
-            for (setting, endpoint), group in source.groupby(["setting", "endpoint_setting"]):
-                fold_means = group.groupby("fold")[[x, "auprc"]].mean()
-                ax.scatter(fold_means[x], fold_means.auprc, label=f"{setting} / {endpoint}", s=18)
-            ax.plot([0, 1], [0, 1], color="0.6", linestyle="--", linewidth=1)
-            ax.set(xlabel=label, ylabel="Target AUPRC", xlim=(0, 1.05), ylim=(0, 1.05))
-            ax.legend(fontsize="small")
-            save(fig, stem)
-
-    if not adaptation.empty:
-        for (fold, mode), group in adaptation.groupby(["fold", "support_mode"]):
-            fig, ax = plt.subplots(figsize=(5, 3.5))
-            for strategy, methods in group.groupby("strategy"):
-                means = methods.groupby("shots").auprc.mean()
-                ax.plot(means.index, means, "o-", label=strategy)
-                if strategy == "T3-0":
-                    ax.axhline(means.iloc[0], linestyle=":", color="0.45")
-            ax.set(xlabel="Nominal shots per class (balanced) or half the total (natural)",
-                   ylabel="Query AUPRC", ylim=(0, 1.05))
-            ax.legend(fontsize="small")
-            save(fig, f"adaptation_{fold}_{mode}")
-
-
 def summarize(args):
     root = args.plan / "results"
     source, shots, predictions, baseline_rows = [], [], [], []
@@ -137,4 +88,3 @@ def summarize(args):
             support_means.size().rename("support_repetitions")).join(
             model_means.size().rename("training_seeds"))
         summary.to_csv(output / "few_shot_aggregate.tsv", sep="\t")
-    charts(source, adaptation, output)
