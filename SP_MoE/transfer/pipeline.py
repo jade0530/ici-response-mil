@@ -56,6 +56,8 @@ def expression_fingerprint(path, files):
 def plan(args):
     model = yaml.safe_load(args.config.read_text())
     options = yaml.safe_load(args.transfer_config.read_text())
+    if not model["seeds"]:
+        raise ValueError("Configure at least one training seed")
     if options["feature_mode"] not in {"hvg", "all_expressed"}:
         raise ValueError("feature_mode must be hvg or all_expressed")
     if (not 0 < options["query_fraction"] <= 1 or not 0 < options["threshold"] < 1
@@ -111,17 +113,22 @@ def plan(args):
     executable_shots = [x for x in shots if x["feasible"]]
     episodes = {(x["fold"], x["support_mode"], x["support_seed"]) for x in executable_shots}
     expected_adapted = sum(x["shots"] > 0 for x in executable_shots) * len(STRATEGIES)
+    table(root / "experiment_manifest.tsv", pd.DataFrame(
+        folds, columns=None if folds else ["fold", "setting", "target", "endpoint_setting"]))
+    table(root / "excluded_domains.tsv", pd.DataFrame(
+        excluded, columns=["setting", "target", "endpoint_setting", "reason"]))
+    table(root / "few_shot_eligibility.tsv", pd.DataFrame(
+        shots, columns=None if shots else ["fold", "support_mode", "support_seed", "shots", "feasible"]))
+    schedules = {name: sha256(root / name)
+                 for name in ("experiment_manifest.tsv", "few_shot_eligibility.tsv")}
     write_json(root / "plan.json", dict(model=model, transfer=options, architecture=args.architecture,
                input=str(args.input.resolve()) if args.input else None,
                input_signature=input_signature,
                manifest_sha256=sha256(args.manifest) if args.manifest else None,
                provenance=args.provenance, globally_fitted_preprocessing=args.globally_fitted,
+               endpoint_settings=sorted(set(args.endpoint)), schedule_hashes=schedules,
                source_training_runs=len(folds) * seed_count,
                few_shot_runs=(expected_adapted + len(episodes)) * seed_count))
-    table(root / "experiment_manifest.tsv", pd.DataFrame(folds))
-    table(root / "excluded_domains.tsv", pd.DataFrame(
-        excluded, columns=["setting", "target", "endpoint_setting", "reason"]))
-    table(root / "few_shot_eligibility.tsv", pd.DataFrame(shots))
     print(f"Planned {len(folds)} outer folds, {len(folds) * seed_count} source runs and "
           f"{(expected_adapted + len(episodes)) * seed_count} T3 evaluations.")
 
@@ -192,7 +199,7 @@ def run_directory(root, info, seed):
 
 def configure_run(output, config, info, directory, prepared):
     output.mkdir(parents=True)
-    logging.basicConfig(filename=output / "training.log", level=logging.INFO)
+    logging.basicConfig(filename=output / "training.log", level=logging.INFO, force=True)
     write_json(output / "config.json", config)
     write_json(output / "fold.json", info)
     shutil.copyfile(directory / "split_manifest.tsv", output / "split_manifest.tsv")

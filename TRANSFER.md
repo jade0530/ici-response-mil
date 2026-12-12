@@ -2,6 +2,32 @@
 
 Run these commands from the repository root. The transfer CLI is independent of the S0 development run directories.
 
+## Run the benchmark in one command
+
+```sh
+python -m SP_MoE.transfer benchmark \
+  --input /path/to/combined.h5ad \
+  --provenance "$VERIFIED_EXPRESSION_PROVENANCE" --globally-fitted no \
+  --endpoint unrestricted matched --device cuda \
+  --output transfer_results/benchmark
+```
+
+The command writes the domain audit and eligible schedules under
+`transfer_results/benchmark/plan` before asking for interactive approval.
+After you review the audit and smoke tests, answer `yes` to run. It completes
+all eligible T1 and T2 fits first, then runs feasible T3 episodes against the
+matching T2 best checkpoints. The final tables and plots are under
+`transfer_results/benchmark/summary`. Omit `matched` to run only the
+unrestricted endpoint setting, or use `--device cpu` for CPU execution.
+Model and adaptation grids come from `s0.yaml` and `transfer.yaml` by default.
+
+For batch execution, add `--audit-only` to write and review the plan, then
+submit the same command with `--reviewed` in place of `--audit-only`. A
+non-interactive run without `--reviewed` stops after the audit. To resume,
+use the same input, settings, and output directory. Completed runs are
+reused. If a run stopped partway through an output directory, the command
+reports its location so you can preserve it elsewhere before retrying.
+
 ## Audit and plan
 
 ```sh
