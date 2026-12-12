@@ -1,4 +1,5 @@
 """Headless figures from recovered cache tables only."""
+from collections.abc import Mapping
 import hashlib
 from pathlib import Path
 import re
@@ -39,7 +40,7 @@ def filtered(data, column):
 
 
 class Figures:
-    def __init__(self, summary, output, experiment_id=None):
+    def __init__(self, summary, output, experiment_id=None, *, relative_only=False):
         import matplotlib
         matplotlib.use("Agg", force=True)
         import matplotlib.pyplot as plt
@@ -52,30 +53,34 @@ class Figures:
                             "axes.spines.top": False, "axes.spines.right": False,
                             "legend.frameon": False, "figure.dpi": 120, "pdf.fonttype": 42,
                             "savefig.dpi": 300, "axes.axisbelow": True})
-        self.summary = Path(summary)
+        self.summary = summary if isinstance(summary, Mapping) else Path(summary)
         self.output = Path(output)
-        self.output.mkdir(parents=True)
         self.log = []
         self.experiment_id = experiment_id
-        for folder in ("T0", "T1", "T2", "T3", "diagnostics"):
-            (self.output / folder).mkdir()
+        self.relative_only = relative_only
 
     def table(self, name):
+        if isinstance(self.summary, Mapping):
+            return pd.DataFrame(self.summary.get(name, []))
         path = self.summary / f"{name}.tsv"
         return pd.read_csv(path, sep="\t") if path.is_file() else pd.DataFrame()
 
     def record(self, name, state, reason=""):
         self.log.append(dict(figure=name, status=state, detail=reason))
         if state == "failed":
-            warnings.warn(f"{name}: {reason}. Cached tables remain available.", stacklevel=2)
+            warnings.warn(f"{name}: {reason}. The input cache is unchanged.", stacklevel=2)
 
     def save(self, figure, family, name):
         path = self.output / family / name
+        files = [Path(f"{path}.{ext}") for ext in ("pdf", "png")]
         try:
-            for ext in ("pdf", "png"):
-                figure.savefig(Path(str(path) + "." + ext), dpi=300, bbox_inches="tight")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for file in files:
+                figure.savefig(file, dpi=300, bbox_inches="tight")
             self.record(f"{family}/{name}", "generated")
         except (OSError, RuntimeError, ValueError) as error:
+            for file in files:
+                file.unlink(missing_ok=True)
             self.record(f"{family}/{name}", "failed", str(error))
         finally:
             self.plt.close(figure)
@@ -134,7 +139,34 @@ class Figures:
     def training(self):
         history, summary = self.table("T0_history"), self.table("T0_summary")
         if history.empty:
-            self.record("T0/training_dynamics", "unavailable", "No usable T0 history")
+            if not summary.empty:
+                summary = summary[summary.status.str.startswith("complete")]
+            fields = [(name, label) for name, label in (("auprc", "Validation AP"),
+                                                       ("auroc", "Validation AUROC"))
+                      if not filtered(summary, name).empty]
+            if not fields:
+                self.record("T0/training_dynamics", "unavailable", "No T0 validation history or metrics")
+                return
+            for study, frame in summary.groupby("study", dropna=False):
+                available = [(name, label) for name, label in fields if not filtered(frame, name).empty]
+                if not available:
+                    continue
+                fig, axes = self.plt.subplots(1, len(available),
+                                              figsize=(4 * len(available), max(2.5, .38 * len(frame))),
+                                              layout="constrained", squeeze=False)
+                for ax, (field, label) in zip(axes.ravel(), available):
+                    labels = [f"Seed {int(row.training_seed)}" if pd.notna(row.training_seed)
+                              else f"Run {row.experiment_id[:8]}" for row in frame.itertuples()]
+                    y = np.arange(len(frame))
+                    ax.scatter(frame[field], y, color=palette("S0"))
+                    if field == "auprc" and "prevalence" in frame:
+                        ax.scatter(frame.prevalence, y, marker="|", color="#333333", s=60,
+                                   label="Responder prevalence")
+                        ax.legend(loc="best")
+                    ax.set(yticks=y, yticklabels=labels, xlabel=label, xlim=(0, 1.02))
+                    ax.invert_yaxis()
+                    ax.grid(axis="x", alpha=.22)
+                self.save(fig, "T0", f"validation_scores_{study_id(study)}")
             return
         summary = summary.set_index("experiment_id")
         panels = [("train_bce", "Training BCE"), ("bce", "Validation BCE"),
@@ -156,6 +188,9 @@ class Figures:
             else:
                 traces_for_avg = traces
             for ax, (field, axis_label) in zip(axes.ravel(), panels):
+                if filtered(chunk, field).empty:
+                    ax.set_axis_off()
+                    continue
                 for i, (key, part) in enumerate(traces):
                     seed = seeds[i]
                     label = f"Seed {int(seed)}" if pd.notna(seed) else "Seed unavailable"
@@ -209,6 +244,9 @@ class Figures:
                                           layout="constrained")
             color = palette(setting[1])
             for ax, (field, name) in zip(axes.ravel(), fields):
+                if filtered(rows, field).empty:
+                    ax.set_axis_off()
+                    continue
                 for i, (_, sample) in enumerate(groups):
                     if field in sample:
                         values = sample[field].dropna()
@@ -231,23 +269,34 @@ class Figures:
                     ax.legend(loc="best")
             prefix = "_".join(slug(s) for s in setting[1:]) + "_" + study_id(setting[0])
             self.save(fig, family, f"target_performance_{prefix}")
-            if {"source_auprc", "source_auroc"} <= set(rows):
+            pairs = [name for name in ("auprc", "auroc")
+                     if {name, f"source_{name}"} <= set(rows)
+                     and rows[[name, f"source_{name}"]].notna().all(axis=1).any()]
+            if pairs:
                 fig, axes = self.plt.subplots(1, 2, figsize=(7.2, 3.6), layout="constrained")
                 for ax, name, title in zip(axes, ("auprc", "auroc"), ("Average precision", "AUROC")):
+                    if name not in pairs:
+                        ax.set_axis_off()
+                        continue
                     ax.scatter(rows[f"source_{name}"], rows[name], color=color, alpha=.65)
                     ax.plot([0, 1], [0, 1], linestyle=":", color="#777777")
                     ax.set(xlabel=f"Source validation {title}", ylabel=f"Target {title}",
                            xlim=(0, 1.02), ylim=(0, 1.02))
                 self.save(fig, family, f"source_vs_target_{prefix}")
+    def paired_transfer(self, family):
         paired = self.table("paired_source_comparisons")
-        if paired.empty:
+        if paired.empty or not paired.family.eq(family).any():
             self.record(f"{family}/matched_contrasts", "unavailable", "No identical target populations")
             return
         for keys, subset in paired[paired.family.eq(family)].groupby(["study", "comparison"]):
-            fig, axes = self.plt.subplots(1, 2, figsize=(8, max(3, subset.target.nunique() * .38)),
-                                          layout="constrained")
+            fields = [key for key in ("delta_auprc", "delta_auroc") if not filtered(subset, key).empty]
+            if not fields:
+                continue
+            fig, axes = self.plt.subplots(1, len(fields),
+                                          figsize=(4 * len(fields), max(3, subset.target.nunique() * .38)),
+                                          layout="constrained", squeeze=False)
             names = sorted(subset.target.unique())
-            for ax, field in zip(axes, ("delta_auprc", "delta_auroc")):
+            for ax, field in zip(axes.ravel(), fields):
                 for i, target in enumerate(names):
                     values = subset[subset.target.eq(target)].get(field, pd.Series(dtype=float)).dropna()
                     ax.scatter(values, [i] * len(values), color="#0072B2", alpha=.75)
@@ -258,18 +307,30 @@ class Figures:
 
     def adaptation(self):
         data = self.table("T3_aggregated")
+        if not self.relative_only:
+            self.adaptation_scores_without_query()
         if data.empty:
-            self.record("T3/few_shot_curves", "unavailable", "No validated query evaluations")
+            self.record("T3/few_shot_curves", "unavailable", "No verified query populations for curves")
             return
         group = ["study", "setting", "endpoint_setting", "support_mode", "target", "architecture", "threshold"]
+        fields = [("auprc_mean", "Query average precision"), ("auroc_mean", "Query AUROC"),
+                  ("delta_auprc_vs_zero_mean", "Δ AP vs paired zero-shot"),
+                  ("delta_auroc_vs_zero_mean", "Δ AUROC vs paired zero-shot"),
+                  ("delta_auprc_vs_target_only_mean", "Δ AP vs paired target-only"),
+                  ("auprc_sd_between_support", "AP SD across support repetitions")]
+        if self.relative_only:
+            fields = [field for field in fields if field[0].startswith("delta_")]
+            data = data[~data.strategy.eq("T3-0")]
+        generated = False
         for keys, frame in data.groupby(group, dropna=False):
-            fig, axes = self.plt.subplots(2, 3, figsize=(12, 6.5), layout="constrained")
-            fields = [("auprc_mean", "Query average precision"), ("auroc_mean", "Query AUROC"),
-                      ("delta_auprc_vs_zero_mean", "Δ AP vs paired zero-shot"),
-                      ("delta_auroc_vs_zero_mean", "Δ AUROC vs paired zero-shot"),
-                      ("delta_auprc_vs_target_only_mean", "Δ AP vs paired target-only"),
-                      ("auprc_sd_between_support", "AP SD across support repetitions")]
-            for ax, (field, title) in zip(axes.ravel(), fields):
+            available = [(name, title) for name, title in fields if not filtered(frame, name).empty]
+            if not available:
+                continue
+            cols = min(3, len(available))
+            rows = (len(available) + cols - 1) // cols
+            fig, axes = self.plt.subplots(rows, cols, figsize=(4 * cols, 3.25 * rows),
+                                          layout="constrained", squeeze=False)
+            for ax, (field, title) in zip(axes.ravel(), available):
                 for strategy, method in frame.sort_values("shots").groupby("strategy"):
                     method = filtered(method, field)
                     if len(method):
@@ -284,8 +345,16 @@ class Figures:
                     ax.axhline(0, color="#777777", linestyle=":")
             if axes[0, 0].get_legend_handles_labels()[0]:
                 axes[0, 0].legend(loc="best")
+            for ax in axes.ravel()[len(available):]:
+                ax.set_axis_off()
             filename = "_".join(slug(s) for s in keys[1:]) + "_" + study_id(keys[0])
-            self.save(fig, "T3", f"adaptation_{filename}")
+            stem = "paired_adaptation" if self.relative_only else "adaptation"
+            self.save(fig, "T3", f"{stem}_{filename}")
+            generated = True
+        if self.relative_only:
+            if not generated:
+                self.record("T3/paired_adaptation", "unavailable", "No paired query comparisons")
+            return
         macro = self.table("T3_macro_curves")
         if macro.empty:
             self.record("T3/macro_curves", "unavailable", "No strategy-complete comparable domain groups")
@@ -307,6 +376,32 @@ class Figures:
             filename = "_".join(slug(s) for s in keys[1:]) + "_" + study_id(keys[0])
             self.save(fig, "T3", f"macro_{filename}")
 
+    def adaptation_scores_without_query(self):
+        data = self.table("T3_summary")
+        if data.empty or "population_id" not in data:
+            return
+        data = data[data.status.str.startswith("complete") & data.population_id.isna()].dropna(
+            subset=["shots", "strategy"])
+        keys = ["study", "setting", "endpoint_setting", "support_mode", "target", "architecture", "threshold"]
+        for key, frame in data.groupby(keys, dropna=False):
+            fields = [(name, label) for name, label in (("auprc", "Cached query AP"),
+                                                        ("auroc", "Cached query AUROC"))
+                      if not filtered(frame, name).empty]
+            if not fields:
+                continue
+            fig, axes = self.plt.subplots(1, len(fields), figsize=(4 * len(fields), 3.4),
+                                          layout="constrained", squeeze=False)
+            for ax, (name, label) in zip(axes.ravel(), fields):
+                for strategy, rows in filtered(frame, name).groupby("strategy"):
+                    ax.scatter(rows.shots, rows[name], s=28, alpha=.65, color=palette(strategy),
+                               label=STRATEGIES.get(strategy, strategy))
+                ax.set(xlabel="Patients per class" if key[3] == "balanced" else "Support shot size",
+                       ylabel=label, xticks=sorted(frame.shots.unique()), ylim=(0, 1.02))
+                ax.grid(alpha=.22)
+            axes[0, 0].legend(loc="best")
+            stem = "_".join(slug(value) for value in key[1:]) + "_" + study_id(key[0])
+            self.save(fig, "T3", f"unpaired_query_scores_{stem}")
+
     def baselines(self):
         data = self.table("baseline_comparison")
         if data.empty:
@@ -319,18 +414,39 @@ class Figures:
             if len(common) < 2:
                 continue
             display = frame[frame.model.isin(common)]
+            if self.relative_only:
+                if "S0" not in common:
+                    continue
+                scores = ["auprc", "auroc"]
+                anchor = display[display.model.eq("S0")].set_index("experiment_id")[scores]
+                display = display[~display.model.eq("S0")].join(
+                    anchor.add_suffix("_s0"), on="experiment_id", validate="many_to_one")
+                display[scores] = display[scores].to_numpy() - display[
+                    [f"{name}_s0" for name in scores]].to_numpy()
+                common.remove("S0")
+                if not display[scores].notna().any().any():
+                    continue
             fig, axes = self.plt.subplots(1, 2, figsize=(7.4, 3.6), layout="constrained")
             names = [key for key in COLORS if key in common] + sorted(common - set(COLORS))
             for ax, field, label in zip(axes, ("auprc", "auroc"), ("Target average precision", "Target AUROC")):
+                if filtered(display, field).empty:
+                    ax.set_axis_off()
+                    continue
                 for i, model in enumerate(names):
                     x = display[display.model.eq(model)][field].dropna()
                     ax.scatter(x, [i] * len(x), color=palette(model), alpha=.65)
                     if len(x):
                         ax.scatter(x.mean(), i, marker="D", s=22, color=palette(model))
-                ax.set(xlabel=label, yticks=range(len(names)), yticklabels=names, xlim=(0, 1.03))
+                if self.relative_only:
+                    ax.axvline(0, color="#777777", linestyle=":")
+                    ax.set_xlabel(f"Δ {label.lower()} vs S0")
+                else:
+                    ax.set(xlabel=label, xlim=(0, 1.03))
+                ax.set(yticks=range(len(names)), yticklabels=names)
                 ax.invert_yaxis()
                 ax.grid(axis="x", alpha=.22)
-            self.save(fig, "diagnostics", f"baselines_{slug(keys[1])}_{slug(keys[2])}_{keys[3]}_"
+            stem = "paired_baselines" if self.relative_only else "baselines"
+            self.save(fig, "diagnostics", f"{stem}_{slug(keys[1])}_{slug(keys[2])}_{keys[3]}_"
                       f"{study_id((keys[0], keys[4], keys[5]))}")
 
     def errors(self):

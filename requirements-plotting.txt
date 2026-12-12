@@ -1,2 +1,6 @@
-# Install alongside the existing numerical environment to render reports.
+# Dependencies for cache plots and summaries without the training runtime.
 matplotlib>=3.8
+numpy>=1.26
+pandas>=2
+PyYAML>=6
+scikit-learn>=1.4

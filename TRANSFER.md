@@ -84,6 +84,25 @@ A nonzero shot command runs T3-1 through T3-4 and obtains the paired T3-0 predic
 
 ## Recover cached results without executing models
 
+On the machine that holds the cache, pass its directory directly to the plotter:
+
+```sh
+python scripts/plot_transfer.py /path/to/transfer_results/benchmark
+```
+
+This also accepts a `plan` directory, a `results` directory, a single run,
+an S0-compatible history folder, or a recovery snapshot. It finds the cached
+files, validates the available evidence, and writes only PDF and 300-DPI PNG
+figures beside the input directory. For example, `benchmark` produces
+`benchmark-figures`. Use `--output-dir` to choose a location. The command
+skips unsupported plots and performs any intermediate summaries in memory.
+
+Pass `--relative-only` to export matched score differences for T1/T2 contrasts,
+T3 adaptation, and model baselines. Those plots require identical patient IDs
+and labels, verified from the cache. A history-only cache can produce training
+curves in the default mode. A metrics-only cache can supply absolute evaluation
+plots even when paired comparisons or probability diagnostics are unavailable.
+
 Training and evaluation persist their own results. The built-in summary
 and one-command benchmark produce numerical tables without importing a
 plotting backend. To recover or update a snapshot of finished cache files,

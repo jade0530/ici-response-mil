@@ -340,7 +340,7 @@ def identity_row(run, family, plan_dir, coords, cached_info, manifest, cutoff):
     return fields
 
 
-def recovered_run(run, plan_dir, plan_folds, plan_shots, explicit_t0):
+def recovered_run(run, plan_dir, plan_folds, plan_shots, explicit_t0, infer_history=False):
     notes = []
     candidates = {name: cached_json(run, name, notes) for name in
                   ("target_metrics.json", "query_metrics.json", "metrics.json", "fold.json",
@@ -352,6 +352,16 @@ def recovered_run(run, plan_dir, plan_folds, plan_shots, explicit_t0):
     saved = next((candidates[file] for file in ("query_metrics.json", "target_metrics.json", "metrics.json")
                   if candidates[file]), {})
     family = classify(run, candidates["fold.json"], saved, config, explicit_t0)
+    hist, historical = None, {}
+    transfer_files = ("fold.json", "target_metrics.json", "target_predictions.tsv",
+                      "source_validation_metrics.json", "source_validation_predictions.tsv")
+    if family is None and infer_history and not any((run / name).exists() for name in transfer_files):
+        # Recognize the S0 history schema without assigning a seed, split, or checkpoint.
+        # Transfer folders are identified from their own artifacts first.
+        hist, historical = history_summary(run / "training_history.tsv", notes)
+        if hist is not None and {"n", "R", "NR", "no_skill_ap"} <= set(hist):
+            family = "T0"
+            notes.append("Standalone history matches the S0 validation schema. Model identity is unverified.")
     if family is None:
         return None
 
@@ -402,7 +412,8 @@ def recovered_run(run, plan_dir, plan_folds, plan_shots, explicit_t0):
     if predictions is None and paired is not None:
         predictions = paired
     result, origin = select_metrics(saved, predictions, expected, threshold, notes, metric_name)
-    hist, historical = history_summary(run / "training_history.tsv", notes)
+    if hist is None:
+        hist, historical = history_summary(run / "training_history.tsv", notes)
     if not result and family == "T0" and historical:
         result, origin = historical, "history_only_candidate"
         if not config and not saved:
@@ -616,7 +627,7 @@ def comparable_baselines(row, frame, path, notes):
     return scores, predictions
 
 
-def gather(results_dirs, t0_dirs):
+def gather(results_dirs, t0_dirs, *, infer_history=False):
     plans, found = discover([*results_dirs, *t0_dirs])
     cached, status, inventory, tables = [], [], [], {}
     messages = []
@@ -640,7 +651,7 @@ def gather(results_dirs, t0_dirs):
             except OSError:
                 continue
         try:
-            payload = recovered_run(run, parent_plan, folds, shots, run in t0_dirs)
+            payload = recovered_run(run, parent_plan, folds, shots, run in t0_dirs, infer_history)
         except (ValueError, OSError, KeyError, TypeError, OverflowError) as error:
             status.append(dict(experiment_id=stable_id(str(run)), run_dir=str(run),
                                status="partial", notes=f"Cache could not be validated: {error}"))
@@ -946,6 +957,15 @@ def diagnostic_report(tables, messages):
     return "\n".join(lines) + "\n"
 
 
+def aggregate_tables(tables):
+    for family in ("T1", "T2"):
+        tables[f"{family}_aggregated"] = seed_aggregate(tables[f"{family}_summary"])
+    tables["T3_aggregated"] = adaptation_aggregate(tables["T3_summary"])
+    tables["T3_macro_curves"] = macro_curves(tables["T3_summary"])
+    tables["paired_source_comparisons"] = paired_source_rows(tables["transfer_summary"])
+    return tables
+
+
 def recover(results_dirs, output, t0_dirs=(), scheduler_status=None):
     roots = [Path(p).resolve() for p in results_dirs]
     t0 = {Path(p).resolve() for p in t0_dirs}
@@ -969,11 +989,7 @@ def recover(results_dirs, output, t0_dirs=(), scheduler_status=None):
             elif not row["status"].startswith("complete"):
                 row["status"] = state if state == "running" else "failed_logged"
                 row["notes"] += " | Supplied scheduler status."
-    for family in ("T1", "T2"):
-        tables[f"{family}_aggregated"] = seed_aggregate(tables[f"{family}_summary"])
-    tables["T3_aggregated"] = adaptation_aggregate(tables["T3_summary"])
-    tables["T3_macro_curves"] = macro_curves(tables["T3_summary"])
-    tables["paired_source_comparisons"] = paired_source_rows(tables["transfer_summary"])
+    aggregate_tables(tables)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".recovery-", dir=output.parent) as scratch:
         staged = Path(scratch) / "summary"
