@@ -2,6 +2,42 @@
 
 `SP_MoE` implements S0 for patient-level ICI response prediction from pretreatment tumour scRNA-seq. The default cell encoder is 3000 → 256 → 64 with LayerNorm, GELU and 0.1 dropout between the two linear projections. A masked mean and linear patient classifier produce one logit per bag. The default model has **785,409 trainable parameters**. Training uses unweighted patient-level BCE and AdamW. The only inputs to the model are expression and a padding mask.
 
+## Prepare from H5AD
+
+Point `--input` to either the combined H5AD or the directory containing one
+H5AD per sample. Use Python 3.11 or later and install dependencies with
+`python -m pip install -r requirements.txt`.
+
+```sh
+python -m SP_MoE prepare --config s0.yaml --input /path/to/combined.h5ad \
+  --provenance "$VERIFIED_EXPRESSION_PROVENANCE" --output runs/prepared
+```
+
+For a sample folder, replace `/path/to/combined.h5ad` with the directory path.
+`--root` remains an alias for `--input`. The CLI reads sparse expression from
+`.X`, gene names from `.var_names`, and identifiers and labels from `.obs`.
+The expected metadata columns are `dataset_id` (or `cohort`), `patient_id`,
+`sample_id`, `Response` (or `response`, with R/NR values), and
+`Cancer type` (or `cancer_type`). If present, `Tissue` and `ICI_phase`
+restrict automatic discovery to pretreatment tumour cells. For folder inputs,
+a matching one-row `*.metadata.csv` sidecar takes precedence over `.obs`.
+If neither supplies the necessary metadata, supply `--manifest`. A manifest with combined
+input may select a verified subset by cohort and sample, with matching patient
+IDs, labels and cell counts. Expression is read from the combined file in place.
+
+When no saved split is supplied, S0 allocates the validation fraction in
+proportion to **patient counts in each cancer type × response stratum**,
+using largest-remainder rounding as in the HTG FI branch. A newly generated
+seed-8173 split can differ from a historical allocation if the cohort, sample
+eligibility or splitting rules differ. Supply the historical manifest for a
+matched comparison.
+Patients are keyed by cohort and patient ID, and every sample from that patient
+stays in the same partition. A patient with conflicting labels is excluded.
+The split preserves both response classes in each fold when feasible, using a
+patient swap if needed. Rare cancers may have zero validation patients. The
+audit records patient counts by cancer and partition. Set `split_seed` and
+`validation_fraction` in the YAML to control new allocations.
+
 ## Prepare the matched development cohort
 
 Use Python 3.11 or later. Install dependencies in your environment with `python -m pip install -r requirements.txt`. Set the shell variables to the existing exports and a new output directory. `HISTORICAL_SPLIT` is the cohort-qualified seed-8173 FI baseline `split.json`. The local audit found two historical allocations carrying seed 8173. Use the cohort-qualified allocation for comparisons against that FI baseline. Its split covers 247 of the 257 exported samples and omits ten GSE205506 samples.
@@ -18,7 +54,7 @@ python -m SP_MoE prepare --config s0.yaml --manifest runs/samples.tsv \
 
 The adapter maps sample IDs one-to-one, checks cohort-qualified identities and response labels against the historical split, and derives relative H5AD paths from the metadata export. The base manifest accepts one row per eligible sample. Required columns are `cohort`, `patient_id`, `sample_id`, `response` (R/NR), `file` and `n_cells`. Optional audit columns are `cancer_type`, `drug_type`, `tissue`, `platform` and `response_definition`. Reconcile any known cross-cohort duplicates upstream.
 
-For another allocation, supply a TSV with `cohort`, `sample_id` and `partition` (train/validation/test), or omit `--split` to explicitly generate a new patient-stratified split. Development overlap triggers a separate, fixed patient-grouped split. Any existing test overlap triggers an error. Conflicting response labels exclude the entire patient. A declared test partition is kept out of fitting and development scoring.
+For another allocation, supply a TSV with `cohort`, `sample_id` and `partition` (train/validation/test), or omit `--split` to explicitly generate a new cancer-proportional patient split. Development overlap triggers a separate, fixed patient-grouped split. Any existing test overlap triggers an error. Conflicting response labels exclude the entire patient. A declared test partition is kept out of fitting and development scoring.
 
 Each sample H5AD must have sparse `X` with natural-log1p normalized expression and the harmonized reference vocabulary. Verify the expression lineage before setting `VERIFIED_EXPRESSION_PROVENANCE`. The union exporter aligns features and inserts zeros for unmeasured genes, so ascertain which normalization occurred upstream. The adapter only converts metadata. Feature fitting streams training rows, computes Seurat-style mean-binned normalized dispersion, and saves ordered genes and statistics. It temporarily computes arithmetic moments on the inverse-log scale without altering stored or model inputs. The selected panel is shared by all seeds. Gene names align input columns even when file order differs. The default selects 3,000 genes.
 
@@ -43,4 +79,4 @@ python -m SP_MoE evaluate --prepared runs/prepared8173 \
   --checkpoint runs/seed_1/best_checkpoint.pt --device cuda --output runs/eval_seed_1
 ```
 
-`SP_MoE/data` handles cohort preparation and sampling. `SP_MoE/models` defines the encoder, pooling and classifier. `SP_MoE/training` handles the patient objective and checkpoint selection. `SP_MoE/evaluation` handles prediction and descriptive scoring. Run `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m tests.smoke` to reproduce the synthetic checks.
+`SP_MoE/data` handles cohort preparation and sampling. `SP_MoE/models` defines the encoder, pooling and classifier. `SP_MoE/training` handles the patient objective and checkpoint selection. `SP_MoE/evaluation` handles prediction and descriptive scoring. Run `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m tests.smoke` for the original synthetic checks. Run `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m tests.input_modes` to check folder/combined parity and combined-input training and evaluation.

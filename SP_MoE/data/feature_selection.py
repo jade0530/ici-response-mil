@@ -1,15 +1,16 @@
 import numpy as np
 import pandas as pd
 
-from .dataset import open_sample
+from .dataset import ExpressionSource
 
 
 def select_hvgs(training_samples, root, n_hvg, chunk_size=512):
     """Stream Seurat dispersion statistics from natural-log1p normalized X."""
+    source = root if isinstance(root, ExpressionSource) else ExpressionSource(root)
     genes = None
     n_cells = 0
     for row in training_samples.itertuples(index=False):
-        with open_sample(root, row) as data:
+        with source.sample(row) as data:
             if genes is None:
                 genes = data.var_names.copy()
                 sums = np.zeros(len(genes))
@@ -18,7 +19,7 @@ def select_hvgs(training_samples, root, n_hvg, chunk_size=512):
             if len(data.var_names) != len(genes) or (columns < 0).any():
                 raise ValueError("Expected a common harmonized vocabulary")
             for start in range(0, data.n_obs, chunk_size):
-                x = data.X[start:start + chunk_size, :][:, columns].astype(np.float64)
+                x = data.read(slice(start, start + chunk_size), columns).astype(np.float64)
                 if (x.data < 0).any() or not np.isfinite(x.data).all():
                     raise ValueError("Expected finite nonnegative log1p expression")
                 # Undo log only in this calculation. The model still sees stored X.

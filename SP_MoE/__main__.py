@@ -13,7 +13,7 @@ import pandas as pd
 import torch
 import yaml
 
-from .data.dataset import Patients, audit, load_manifest
+from .data.dataset import ExpressionSource, Patients, audit
 from .data.feature_selection import select_hvgs
 from .data.splits import assign
 from .evaluation.metrics import metrics
@@ -32,6 +32,11 @@ def sha256(path):
 
 
 def prepare(args):
+    with ExpressionSource(args.input.resolve()) as source:
+        prepare_from_source(args, source)
+
+
+def prepare_from_source(args, source):
     start = time.perf_counter()
     config = yaml.safe_load(args.config.read_text())
     positive = ("n_hvg", "epochs", "cells_per_bag", "eval_cells_per_bag",
@@ -42,15 +47,17 @@ def prepare(args):
             raise ValueError(f"{key} must be a positive integer")
     if config["sampling"] not in {"uniform", "sample_balanced"}:
         raise ValueError("sampling must be uniform or sample_balanced")
-    samples = load_manifest(args.manifest)
+    samples = source.samples(args.manifest)
     report = audit(samples)
     samples, split = assign(samples, report["inconsistent_response_patients"],
                             config["split_seed"], config["validation_fraction"], args.split)
-    report.update(split=split, sample_manifest=str(args.manifest.resolve()),
-                  sample_manifest_sha256=sha256(args.manifest),
+    report.update(split=split, sample_manifest=str(args.manifest.resolve()) if args.manifest else None,
+                  sample_manifest_sha256=sha256(args.manifest) if args.manifest else None,
                   source_split=str(args.split.resolve()) if args.split else None,
                   source_split_sha256=sha256(args.split) if args.split else None,
-                  expression_root=str(args.root.resolve()), provenance=args.provenance)
+                  expression_root=str(source.path),
+                  expression_mode="combined_h5ad" if source.combined else "sample_folder",
+                  provenance=args.provenance)
     report["partitions"] = {part: dict(samples=len(group), cells=int(group.n_cells.sum()),
                                         patients=group.patient_key.nunique(),
                                         sample_response=group.response.value_counts().to_dict(),
@@ -59,7 +66,7 @@ def prepare(args):
                                                           if part != "excluded" else {}))
                             for part, group in samples.groupby("partition")}
     training = samples[samples.partition == "train"]
-    genes, metadata = select_hvgs(training, args.root, config["n_hvg"])
+    genes, metadata = select_hvgs(training, source, config["n_hvg"])
     metadata.update(provenance=args.provenance, expression_scale="natural-log1p normalized X",
                     elapsed_seconds=time.perf_counter() - start,
                     training_patients=training.patient_key.nunique())
@@ -90,6 +97,11 @@ def run(args):
     source = args.prepared
     config = yaml.safe_load((source / "config.yaml").read_text())
     report = json.loads((source / "data_audit.json").read_text())
+    with ExpressionSource(report["expression_root"]) as expression:
+        run_from_source(args, source, config, expression)
+
+
+def run_from_source(args, source, config, expression):
     hvg_meta = json.loads((source / "feature_selection_metadata.json").read_text())
     for name, key in (("split_manifest.tsv", "split_sha256"),
                       ("selected_hvgs.tsv", "hvgs_sha256")):
@@ -101,8 +113,7 @@ def run(args):
     genes = pd.read_csv(source / "selected_hvgs.tsv", sep="\t", dtype={"gene": str}).gene.tolist()
     if len(genes) != config["n_hvg"]:
         raise ValueError("Prepared HVG count differs from the model configuration")
-    root = report["expression_root"]
-    validation = Patients(partitions[partitions.partition == "validation"], root, genes)
+    validation = Patients(partitions[partitions.partition == "validation"], expression, genes)
     split_hash = hvg_meta["split_sha256"]
     device = torch.device(args.device)
     args.output.mkdir(parents=True)
@@ -117,7 +128,7 @@ def run(args):
         write_json(args.output / "metrics.json", dict(partition="development_validation", **scores))
         return
 
-    training = Patients(partitions[partitions.partition == "train"], root, genes)
+    training = Patients(partitions[partitions.partition == "train"], expression, genes)
     output = args.output
     logging.basicConfig(filename=output / "training.log", level=logging.INFO,
                         format="%(asctime)s %(message)s")
@@ -155,8 +166,12 @@ def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     cmd = commands.add_parser("prepare")
-    for name in ("config", "manifest", "root", "output"):
+    for name in ("config", "output"):
         cmd.add_argument(f"--{name}", type=Path, required=True)
+    cmd.add_argument("--input", "--root", dest="input", type=Path, required=True,
+                     help="Combined H5AD file or directory of one H5AD per sample")
+    cmd.add_argument("--manifest", type=Path,
+                     help="Optional sample TSV. Required for folder inputs lacking .obs metadata")
     cmd.add_argument("--split", type=Path)
     cmd.add_argument("--provenance", required=True,
                      help="Source and evidence that sparse X is natural-log1p normalized")
