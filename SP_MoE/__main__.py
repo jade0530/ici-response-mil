@@ -1,4 +1,5 @@
 import argparse
+import errno
 import hashlib
 from importlib.metadata import version
 import json
@@ -6,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import time
 
 import numpy as np
@@ -22,6 +24,10 @@ from .models.s0 import S0
 from .training.trainer import train
 
 
+PREPARATION_VERSION = 1
+UNSPECIFIED_PROVENANCE = "Source normalization provenance was not supplied."
+
+
 def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
 
@@ -31,12 +37,29 @@ def sha256(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def preparation_inputs(args):
+    expression = args.input.resolve()
+    stat = expression.stat()
+    return {
+        "version": PREPARATION_VERSION,
+        "expression": {
+            "path": str(expression), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+            "ctime_ns": stat.st_ctime_ns, "device": stat.st_dev, "inode": stat.st_ino,
+        },
+        "config_sha256": sha256(args.config),
+        "manifest": [str(args.manifest.resolve()), sha256(args.manifest)] if args.manifest else None,
+        "split": [str(args.split.resolve()), sha256(args.split)] if args.split else None,
+        "provenance": args.provenance,
+    }
+
+
 def prepare(args):
+    inputs = preparation_inputs(args) if args.input.is_file() else None
     with ExpressionSource(args.input.resolve()) as source:
-        prepare_from_source(args, source)
+        prepare_from_source(args, source, args.output, inputs)
 
 
-def prepare_from_source(args, source):
+def prepare_from_source(args, source, output, inputs):
     start = time.perf_counter()
     config = yaml.safe_load(args.config.read_text())
     positive = ("n_hvg", "epochs", "cells_per_bag", "eval_cells_per_bag",
@@ -67,18 +90,64 @@ def prepare_from_source(args, source):
                             for part, group in samples.groupby("partition")}
     training = samples[samples.partition == "train"]
     genes, metadata = select_hvgs(training, source, config["n_hvg"])
+    if inputs is not None and preparation_inputs(args) != inputs:
+        raise ValueError("Preparation inputs changed while fitting HVGs")
     metadata.update(provenance=args.provenance, expression_scale="natural-log1p normalized X",
+                    expression_scale_verified_by_s0=False,
                     elapsed_seconds=time.perf_counter() - start,
                     training_patients=training.patient_key.nunique())
     report["genes"] = metadata["n_input_genes"]
-    args.output.mkdir(parents=True)
-    samples.to_csv(args.output / "split_manifest.tsv", sep="\t", index=False)
-    genes.to_csv(args.output / "selected_hvgs.tsv", sep="\t", index=False)
-    metadata["split_sha256"] = sha256(args.output / "split_manifest.tsv")
-    metadata["hvgs_sha256"] = sha256(args.output / "selected_hvgs.tsv")
-    write_json(args.output / "feature_selection_metadata.json", metadata)
-    write_json(args.output / "data_audit.json", report)
-    shutil.copyfile(args.config, args.output / "config.yaml")
+    if inputs is not None:
+        report["preparation_inputs"] = inputs
+    output.mkdir(parents=True)
+    samples.to_csv(output / "split_manifest.tsv", sep="\t", index=False)
+    genes.to_csv(output / "selected_hvgs.tsv", sep="\t", index=False)
+    metadata["split_sha256"] = sha256(output / "split_manifest.tsv")
+    metadata["hvgs_sha256"] = sha256(output / "selected_hvgs.tsv")
+    write_json(output / "feature_selection_metadata.json", metadata)
+    write_json(output / "data_audit.json", report)
+    shutil.copyfile(args.config, output / "config.yaml")
+
+
+def verify_preparation(path, inputs):
+    try:
+        report = json.loads((path / "data_audit.json").read_text())
+        config_hash = sha256(path / "config.yaml")
+    except FileNotFoundError as error:
+        raise ValueError(f"Incomplete preparation at {path}. Choose a new --prepared directory.") from error
+    if (report.get("preparation_inputs") != inputs or config_hash != inputs["config_sha256"]):
+        raise ValueError(f"Preparation at {path} does not match the current inputs. "
+                         "Choose a new --prepared directory or use the original input options.")
+
+
+def train_direct(args):
+    inputs = preparation_inputs(args)
+    cache_key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    path = (args.prepared or args.output.parent / ".prepared" / cache_key).resolve()
+    output = args.output.resolve()
+    if path == output or path.is_relative_to(output) or output.is_relative_to(path):
+        raise ValueError("The preparation and run output directories must be separate")
+    if output.exists():
+        raise FileExistsError(f"Run output already exists: {output}")
+
+    with ExpressionSource(args.input.resolve()) as expression:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            print(f"Preparing patient split and training-only HVGs in {path}", flush=True)
+            with tempfile.TemporaryDirectory(prefix=".preparing-", dir=path.parent) as scratch:
+                staged = Path(scratch) / "prepared"
+                prepare_from_source(args, expression, staged, inputs)
+                try:
+                    staged.rename(path)
+                except OSError as error:
+                    # Another process may have published the same preparation.
+                    if error.errno not in {errno.EEXIST, errno.ENOTEMPTY} or not path.is_dir():
+                        raise
+        else:
+            print(f"Reusing prepared patient split and HVGs from {path}", flush=True)
+        verify_preparation(path, inputs)
+        config = yaml.safe_load((path / "config.yaml").read_text())
+        run_from_source(args, path, config, expression)
 
 
 def save_evaluation(model, validation, config, device, output):
@@ -94,6 +163,9 @@ def save_evaluation(model, validation, config, device, output):
 
 def run(args):
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    if args.command == "train" and args.input is not None:
+        train_direct(args)
+        return
     source = args.prepared
     config = yaml.safe_load((source / "config.yaml").read_text())
     report = json.loads((source / "data_audit.json").read_text())
@@ -177,17 +249,33 @@ def main():
                      help="Source and evidence that sparse X is natural-log1p normalized")
     for name in ("train", "evaluate"):
         cmd = commands.add_parser(name)
-        cmd.add_argument("--prepared", type=Path, required=True)
+        cmd.add_argument("--prepared", type=Path, required=name == "evaluate",
+                         help="Prepared input directory, or a cache location with train --input")
         cmd.add_argument("--output", type=Path, required=True)
         cmd.add_argument("--device", default="cpu")
         if name == "train":
             cmd.add_argument("--seed", type=int, required=True)
+            cmd.add_argument("--input", type=Path, help="Combined H5AD to prepare and train on")
+            cmd.add_argument("--config", type=Path, help="Training YAML for --input (default: s0.yaml)")
+            cmd.add_argument("--manifest", type=Path, help="Optional sample subset TSV for --input")
+            cmd.add_argument("--split", type=Path, help="Optional historical split TSV for --input")
+            cmd.add_argument("--provenance", help="Expression preprocessing history for --input")
         else:
             cmd.add_argument("--checkpoint", type=Path, required=True)
     cmd = commands.add_parser("summarize")
     cmd.add_argument("runs", type=Path, nargs="+")
     cmd.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.command == "train":
+        if args.input is not None:
+            if not args.input.is_file() or args.input.suffix.lower() != ".h5ad":
+                parser.error("train --input requires a combined .h5ad file")
+            args.config = args.config or Path("s0.yaml")
+            args.provenance = args.provenance or UNSPECIFIED_PROVENANCE
+        elif args.prepared is None:
+            parser.error("train requires --input or --prepared")
+        elif any((args.config, args.manifest, args.split, args.provenance)):
+            parser.error("--config, --manifest, --split and --provenance require train --input")
     {"prepare": prepare, "train": run, "evaluate": run, "summarize": summarize}[args.command](args)
 
 

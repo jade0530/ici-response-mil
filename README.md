@@ -2,7 +2,31 @@
 
 `SP_MoE` implements S0 for patient-level ICI response prediction from pretreatment tumour scRNA-seq. The default cell encoder is 3000 → 256 → 64 with LayerNorm, GELU and 0.1 dropout between the two linear projections. A masked mean and linear patient classifier produce one logit per bag. The default model has **785,409 trainable parameters**. Training uses unweighted patient-level BCE and AdamW. The only inputs to the model are expression and a padding mask.
 
-## Prepare from H5AD
+## Train directly from a combined H5AD
+
+From the repository root, run:
+
+```sh
+python -m SP_MoE train --input /path/to/combined.h5ad \
+  --seed 1 --device cuda --output runs/seed_1
+```
+
+The first run creates the patient split and fits HVGs on the training cells.
+Later runs with the same input and preparation options reuse both artifacts.
+Give each seed a new output directory under the same parent, such as
+`runs/seed_42` and `runs/seed_43`. The default preparation directory is
+`.prepared/` under that parent, with a subdirectory keyed to the input
+file, config, and any manifest, split, or provenance options. Set
+`--prepared DIR` with `--input` to choose an explicit location.
+
+The command uses `s0.yaml` by default. Use `--config PATH` to override it,
+`--split PATH` to reuse a historical allocation, or `--manifest PATH` to
+select an audited sample subset. The H5AD must already contain natural-log1p
+normalized expression in sparse `.X`. You can record its preprocessing
+history with `--provenance "…"`. S0 leaves expression on its stored scale
+and does not verify how it was normalized.
+
+## Prepare from H5AD separately
 
 Point `--input` to either the combined H5AD or the directory containing one
 H5AD per sample. Use Python 3.11 or later and install dependencies with

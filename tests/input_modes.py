@@ -1,6 +1,9 @@
 """Check source parity using sparse H5AD fixtures with interleaved sample cells."""
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 import anndata as ad
@@ -72,14 +75,32 @@ def main():
                 other_values, other_label = b.bag(key, bag_rng(1, key, 0), 30, "uniform")
                 np.testing.assert_array_equal(values, other_values)
                 assert label == other_label
-        cli("train", "--prepared", root / "combined", "--seed", 1, "--output", root / "run")
-        cli("evaluate", "--prepared", root / "combined", "--checkpoint",
+        direct = ("train", "--input", combined_path, "--config", root / "config.yaml")
+        cli(*direct, "--seed", 1, "--output", root / "run")
+        cache, = (root / ".prepared").iterdir()
+        artifacts = ["split_manifest.tsv", "selected_hvgs.tsv"]
+        times = [(cache / name).stat().st_mtime_ns for name in artifacts]
+        cli(*direct, "--seed", 42, "--output", root / "repeat")
+        assert list((root / ".prepared").iterdir()) == [cache]
+        assert [(cache / name).stat().st_mtime_ns for name in artifacts] == times
+        for name in artifacts:
+            expected = (root / "combined" / name).read_bytes()
+            assert (root / "run" / name).read_bytes() == (root / "repeat" / name).read_bytes() == expected
+        cli("evaluate", "--prepared", cache, "--checkpoint",
             root / "run/best_checkpoint.pt", "--output", root / "eval")
         assert (root / "run/patient_predictions.tsv").read_bytes() == (
             root / "eval/patient_predictions.tsv").read_bytes()
         report = json.loads((root / "combined/data_audit.json").read_text())
         assert report["expression_mode"] == "combined_h5ad"
-        print("Both H5AD modes produce identical HVGs, patient splits, bags and labels.")
+        # A changed input must not reuse an explicitly pinned preparation.
+        os.utime(combined_path, None)
+        invalid = subprocess.run([sys.executable, "-m", "SP_MoE", *map(str, direct),
+                                  "--seed", "43", "--output", str(root / "invalid"),
+                                  "--prepared", str(cache)], capture_output=True, text=True)
+        assert invalid.returncode and "does not match the current inputs" in invalid.stderr
+        assert not (root / "invalid").exists()
+        print("Both H5AD modes match. Direct training prepares once, reuses across seeds, "
+              "and rejects a stale pinned cache.")
 
 
 if __name__ == "__main__":
