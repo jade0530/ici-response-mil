@@ -59,6 +59,7 @@ OBS_FIELDS = {
     "platform": ("Technology", "platform", "technology"),
     "response_definition": ("Response definition", "response_definition"),
     "phase": ("ICI_phase", "ici_phase"),
+    "global_patient_id": ("global_patient_id",),
 }
 
 

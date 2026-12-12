@@ -5,3 +5,5 @@ runs/
 *.h5ad
 *.pt
 *.npz
+
+transfer_results/

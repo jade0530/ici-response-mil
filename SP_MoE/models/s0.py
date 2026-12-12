@@ -27,6 +27,10 @@ class S0(nn.Module):
                                    config["embedding_dim"], config["dropout"])
         self.classifier = PatientClassifier(config["embedding_dim"])
 
+    def transfer_tail(self):
+        """Last encoder projection and its layer normalization."""
+        return nn.Sequential(self.encoder[4], self.encoder[5])
+
     def forward(self, cells, mask):
         embeddings = masked_mean(self.encoder(cells), mask)
         return self.classifier(embeddings).squeeze(-1), embeddings

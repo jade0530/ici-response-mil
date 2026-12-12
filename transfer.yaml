@@ -1,0 +1,17 @@
+min_target_per_class: 2
+small_domain_per_class: 5
+min_source_per_class: 2
+min_query_per_class: 2
+query_fraction: 0.5
+shots: [0, 1, 3, 5, 10]
+support_seeds: [11, 23, 37, 51, 79]
+support_modes: [balanced]
+adaptation_epochs: 10
+classifier_lr: 0.0001
+encoder_lr: 0.00001
+threshold: 0.5
+bootstrap_reps: 500
+bootstrap_seed: 8173
+diagnostic_baselines: true
+representation_probes: false
+feature_mode: hvg

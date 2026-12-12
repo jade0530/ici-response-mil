@@ -104,3 +104,5 @@ python -m SP_MoE evaluate --prepared runs/prepared8173 \
 ```
 
 `SP_MoE/data` handles cohort preparation and sampling. `SP_MoE/models` defines the encoder, pooling and classifier. `SP_MoE/training` handles the patient objective and checkpoint selection. `SP_MoE/evaluation` handles prediction and descriptive scoring. Run `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m tests.smoke` for the original synthetic checks. Run `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m tests.input_modes` to check folder/combined parity and combined-input training and evaluation.
+
+The [domain transfer guide](TRANSFER.md) covers auditing, T1/T2 generalisation, T3 few-shot adaptation, and reporting.

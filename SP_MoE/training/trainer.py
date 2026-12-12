@@ -13,7 +13,7 @@ from ..evaluation.predict import predict
 from ..models.s0 import S0
 
 
-def train(training, validation, config, seed, device, output, genes, split_hash):
+def train(training, validation, config, seed, device, output, genes, split_hash, model_factory=S0):
     start = time.perf_counter()
     random.seed(seed)
     np.random.seed(seed)
@@ -21,7 +21,7 @@ def train(training, validation, config, seed, device, output, genes, split_hash)
     torch.use_deterministic_algorithms(True)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
-    model = S0(config).to(device)
+    model = model_factory(config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=config["lr"],
                                   weight_decay=config["weight_decay"])
     objective = nn.BCEWithLogitsLoss(reduction="sum")
@@ -45,7 +45,7 @@ def train(training, validation, config, seed, device, output, genes, split_hash)
             optimizer.step()
             total_loss += loss.detach().item()
         predictions, _, _ = predict(model, validation, config, device)
-        scores = metrics(predictions.label, predictions.probability)
+        scores = metrics(predictions.label, predictions.probability, config.get("threshold", 0.5))
         history.append(dict(epoch=epoch, train_bce=total_loss / len(keys), **scores))
         logging.info("seed=%d epoch=%d train_bce=%.6f validation_ap=%.6f",
                      seed, epoch, history[-1]["train_bce"], scores["auprc"])

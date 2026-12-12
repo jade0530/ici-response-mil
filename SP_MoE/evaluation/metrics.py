@@ -2,9 +2,9 @@ import numpy as np
 from sklearn.metrics import average_precision_score, confusion_matrix, f1_score, roc_auc_score
 
 
-def metrics(labels, probabilities):
+def metrics(labels, probabilities, threshold=0.5):
     y, p = np.asarray(labels), np.asarray(probabilities)
-    pred = p >= 0.5
+    pred = p >= threshold
     tn, fp, fn, tp = (int(x) for x in confusion_matrix(y, pred, labels=[0, 1]).ravel())
     nr, r = tn + fp, tp + fn
     sens, spec = (tp / r if r else None), (tn / nr if nr else None)

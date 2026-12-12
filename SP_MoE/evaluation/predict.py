@@ -24,7 +24,7 @@ def predict(model, patients, config, device):
         record = dict(patient_key=key, patient_id=rows[0].patient_id,
                       sample_ids=json.dumps([row.sample_id for row in rows]),
                       n_cells=sum(row.n_cells for row in rows), label=int(labels[0]),
-                      probability=probability, prediction=int(probability >= 0.5),
+                      probability=probability, prediction=int(probability >= config.get("threshold", 0.5)),
                       bag_probability_sd=float(probabilities.std(dtype=np.float64)))
         for col in AUDIT_COLUMNS:
             record[col] = " | ".join(sorted({getattr(row, col) for row in rows}))
@@ -34,11 +34,11 @@ def predict(model, patients, config, device):
     return pd.DataFrame(records), np.stack(embedding_rows), np.stack(bag_rows)
 
 
-def subgroup_metrics(predictions, minimum):
+def subgroup_metrics(predictions, minimum, threshold=0.5):
     rows = []
     for column in ("cancer_type", "cohort", "drug_type", "response_definition"):
         for category, group in predictions.groupby(column):
-            measures = metrics(group.label, group.probability)
+            measures = metrics(group.label, group.probability, threshold)
             r, nr = measures["R"], measures["NR"]
             flag = "single_class" if not min(r, nr) else (
                 "low_class_counts" if min(r, nr) < minimum else "descriptive")

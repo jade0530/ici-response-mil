@@ -29,6 +29,13 @@ def select_hvgs(training_samples, root, n_hvg, chunk_size=512):
                 n_cells += x.shape[0]
     if n_cells < 2:
         raise ValueError("HVG fitting requires at least two training cells")
+    if n_hvg is None:
+        expressed = pd.DataFrame({"gene": genes[sums > 0], "source_unlogged_mean": sums[sums > 0] / n_cells})
+        if expressed.empty:
+            raise ValueError("No expressed genes in source training")
+        expressed.insert(0, "feature_index", np.arange(len(expressed)))
+        return expressed, {"method": "all source-expressed genes", "n_training_cells": n_cells,
+                           "n_input_genes": len(genes), "chunk_size": chunk_size}
     mean = sums / n_cells
     variance = np.maximum(0, squares - sums * mean) / (n_cells - 1)
     stats = pd.DataFrame({"gene": genes, "mean_log1p": np.log1p(mean),
